@@ -91,38 +91,76 @@ export class XMLLoad {
       handler.characters(cdata);
     };
 
-    // Handle errors
+    // Handle errors.
+    //
+    // Stop at the first one. sax carries on after an error and reports the
+    // next one for nearly every character that follows, so a document that
+    // goes wrong early costs time in proportion to its whole length: a
+    // megabyte of '<' produced about a million errors and took seconds, where
+    // the same document rejected at once takes under a millisecond. A
+    // document that is not well-formed cannot be read any further anyway, so
+    // nothing is gained by going on.
+    let parseError: Error | undefined;
     parser.onerror = (err) => {
-      console.error('XML Parse Error:', err.message);
-      (handler as any).error(err.message);
+      parseError = err;
+      throw err;
     };
 
     // Parse the XML
-    parser.write(xmlString).close();
+    try {
+      parser.write(xmlString).close();
+    } catch (err) {
+      // Both the error thrown above and anything sax throws by itself land
+      // here. close() reports the first one it still holds, which may be the
+      // same error again; either way the document is rejected on one error.
+      const error = err instanceof Error ? err : new Error(String(err));
+      (handler as any).error((parseError ?? error).message);
+      this.transferErrors(handler, resource);
+      throw parseError ?? error;
+    }
 
     // End document
     handler.endDocument();
 
-    // Transfer errors from handler to resource
-    const handlerErrors = handler.getErrors();
-    if (handlerErrors.length > 0 && resource.getErrors) {
-      const resourceErrors = resource.getErrors();
-      for (const err of handlerErrors) {
-        // Parse line/column from error message if available
-        const match = err.message.match(/\[Line\s*(\d+),?\s*Col\s*(\d+)\]\s*(.*)/i);
-        if (match) {
-          resourceErrors.push({
-            message: match[3] || err.message,
-            line: parseInt(match[1], 10),
-            column: parseInt(match[2], 10)
-          });
-        } else {
-          resourceErrors.push({ message: err.message });
-        }
-      }
-    }
+    this.transferErrors(handler, resource);
 
     return handler.getMissingPackages();
+  }
+
+  /**
+   * Move the errors the handler collected onto the resource, so the caller
+   * reads them there rather than off the console.
+   *
+   * Called on the way out of a failed parse as well, because a document that
+   * is rejected is exactly the one whose errors the caller wants.
+   */
+  protected transferErrors(handler: XMLHandler, resource: Resource): void {
+    this.transfer(handler.getErrors(), resource.getErrors?.bind(resource));
+    this.transfer(handler.getWarnings?.(), resource.getWarnings?.bind(resource));
+  }
+
+  /** Move one list of findings onto the resource, splitting off line and column. */
+  private transfer(
+    found: Error[] | undefined,
+    target: (() => Array<{ message: string; line?: number; column?: number }>) | undefined
+  ): void {
+    if (!found?.length || !target) {
+      return;
+    }
+    const list = target();
+    for (const err of found) {
+      // Parse line/column from error message if available
+      const match = err.message.match(/\[Line\s*(\d+),?\s*Col\s*(\d+)\]\s*(.*)/i);
+      if (match) {
+        list.push({
+          message: match[3] || err.message,
+          line: parseInt(match[1], 10),
+          column: parseInt(match[2], 10)
+        });
+      } else {
+        list.push({ message: err.message });
+      }
+    }
   }
 
   /**

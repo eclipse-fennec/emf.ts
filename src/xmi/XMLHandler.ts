@@ -203,6 +203,7 @@ export class XMLHandler {
 
   // Error handling
   protected errors: Error[] = [];
+  protected warnings: Error[] = [];
 
   // Line tracking
   protected lineNumber: number = 0;
@@ -1037,7 +1038,10 @@ export class XMLHandler {
       if (resolved) {
         this.helper.setValue(ref.object, ref.feature, resolved, ref.position);
       } else {
-        console.warn(`[XMLHandler] Forward ref UNRESOLVED: '${ref.value}' on feature '${ref.feature?.getName?.()}'`);
+        // A warning, not an error: the reference becomes a proxy, which is
+        // how a cross-document reference is meant to be left. Collected
+        // rather than printed, so the caller reads it off the resource.
+        this.warning(`Forward ref UNRESOLVED: '${ref.value}' on feature '${ref.feature?.getName?.()}'`);
         // Create a proxy for unresolved reference
         const proxy = this.createProxy(ref.feature as EReference, ref.value, ref.typeName);
         if (proxy) {
@@ -1454,7 +1458,14 @@ export class XMLHandler {
   protected error(message: string): void {
     const error = new Error(`[Line ${this.lineNumber}, Col ${this.columnNumber}] ${message}`);
     this.errors.push(error);
-    console.error(error.message);
+  }
+
+  /**
+   * Report a warning: something worth telling the caller about that does not
+   * stop the document from loading.
+   */
+  protected warning(message: string): void {
+    this.warnings.push(new Error(`[Line ${this.lineNumber}, Col ${this.columnNumber}] ${message}`));
   }
 
   /**
@@ -1462,5 +1473,12 @@ export class XMLHandler {
    */
   getErrors(): Error[] {
     return this.errors;
+  }
+
+  /**
+   * Get warnings
+   */
+  getWarnings(): Error[] {
+    return this.warnings;
   }
 }
